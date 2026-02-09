@@ -9,45 +9,26 @@ class ResumeEditor:
         self.api_key = os.getenv("OPENAI_API_KEY")
         self.client = openai.OpenAI(api_key=self.api_key)
 
-    def refine_resume(self, original_text):
-        """전문적인 첨삭 결과 생성"""
-        try:
-            response = self.client.chat.completions.create(
-                model="gpt-4o",
-                messages=[
-                    {"role": "system", "content": "한국공학대학교(TUK) 학생 전문 IT 커리어 컨설턴트입니다."},
-                    {"role": "user", "content": f"다음 내용을 UI 개발자 직무에 맞춰 전문적으로 다듬어줘. 군더더기 없이 깔끔하게 작성해: {original_text}"}
-                ]
-            )
-            return response.choices[0].message.content
-        except Exception as e:
-            return f"❌ 첨삭 에러: {str(e)}"
-
-    def get_recommendations(self, original_text):
-        """중복 없는 고퀄리티 역량 추천 리포트 생성"""
-        try:
-            # 프롬프트를 세분화하여 중복 발생을 차단했습니다.
-            prompt = f"""
-            너는 IT 채용 담당자야. 아래 이력서를 읽고 '보완/수정/추천' 항목에 대해 피드백을 줘.
-            
-            [핵심 규칙]:
-            - 각 항목은 반드시 1개의 핵심 메시지만 담을 것.
-            - 동일한 조언(예: 성과 구체화)을 여러 번 반복하지 말 것.
-            - 전문적인 톤을 유지하고, 예시 문장을 하나씩만 포함할 것.
-            
-            [작성 가이드]:
-            1. [보완할 부분]: 내용상 가장 크게 누락된 부분 하나를 지적.
-            2. [수정할 부분]: 가장 어색한 표현 하나를 골라 '수정 전 -> 수정 후'로 제시.
-            3. [추천 역량]: UI 개발 직군에서 준엽님에게 지금 가장 필요한 기술 스택 3가지만 추천.
-            
-            [이력서 내용]:
-            {original_text}
-            """
-            response = self.client.chat.completions.create(
-                model="gpt-4o",
-                messages=[{"role": "system", "content": "핵심만 짚어주는 채용 전문가입니다."},
-                          {"role": "user", "content": prompt}]
-            )
-            return response.choices[0].message.content
-        except Exception as e:
-            return f"❌ 추천 에러: {str(e)}"
+    def analyze_student_career(self, text, ncs_data):
+        """데이터 분석가 실무 역량 및 자격증 중심 로드맵 생성"""
+        prompt = f"""
+        너는 한국공학대학교(TUK) 컴퓨터공학 전공생을 위한 '데이터 과학 커리어 전문가'야.
+        사용자의 이력서를 분석하여 데이터 분석가로 성공하기 위한 '실무형 전략'을 짜줘.
+        
+        [입력 데이터]
+        - 이력서: {text}
+        - NCS 직무 표준: {ncs_data}
+        
+        [출력 요구사항 ]
+        1. **데이터 분석가의 필수 스킬셋**: 이 직무를 위해 준엽님이 반드시 갖춰야 할 하드스킬(Python 라이브러리, SQL 등)과 소프트스킬을 정의해줘.
+        2. **실전 중심 학년별 로드맵**: 단순히 수업을 듣는 게 아니라, 어떤 도구(Pandas, Tableau 등)를 익히고 어떤 프로젝트(Kaggle 등)를 해야 하는지 학년별로 구체화해줘.
+        3. **자격증 마일스톤**: ADsP, SQLD, 빅데이터분석기사 등 데이터 직무 필수 자격증을 언제 취득해야 할지 시기별로 배치해줘.
+        4. **기존 프로젝트 재해석**: 사용자가 수행한 앱 개발 경험을 '데이터 수집 및 인사이트 도출' 관점에서 어떻게 포장할지 조언해줘.
+        
+        **주의**:  오직 '데이터 분석'에만 집중해.
+        """
+        response = self.client.chat.completions.create(
+            model="gpt-4o",
+            messages=[{"role": "user", "content": prompt}]
+        )
+        return response.choices[0].message.content
