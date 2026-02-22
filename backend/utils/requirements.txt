@@ -1,0 +1,19 @@
+sqlalchemy #sql
+psycopg2-binary  # PostgreSQL
+pydantic-settings # 환경 변수(settings) 관리를 위해 필요
+boto3 #s3 이용 
+uvicorn #서버 실행
+
+python-jose[cryptography] #JWT
+python-multipart #OAuth2PasswordRequestForm 사용 시 필요
+
+alembic #db 관리
+
+#-------준엽 환경-----
+pdfplumber
+openai
+python-dotenv
+
+#비밀번호 해시
+passlib[bcrypt]==1.7.4
+bcrypt==4.0.1
