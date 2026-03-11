@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, Form
+from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, Form, Query
 from sqlalchemy.orm import Session
 from pydantic import BaseModel
 import uuid, json, re
@@ -37,6 +37,7 @@ def upload(
     db: Session = Depends(get_db),
     current_user=Depends(get_current_user),
 ):
+    """이력서 업로드 및 직무 저장"""
     if file.content_type != "application/pdf":
         raise HTTPException(status_code=400, detail="PDF만 가능합니다.")
 
@@ -49,6 +50,7 @@ def upload(
 
 @router.post("/{resume_id}/analyze")
 def analyze_resume(resume_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """NCS 기준 기반 이력서 정밀 분석"""
     resume = crud.get_resume(db, resume_id)
     if not resume or resume.user_id != current_user.user_id:
         raise HTTPException(status_code=403, detail="권한 없음")
@@ -66,18 +68,35 @@ def analyze_resume(resume_id: int, db: Session = Depends(get_db), current_user=D
     return {"resume_id": resume_id, "job_title": job_title, "result": result}
 
 @router.get("/{resume_id}/interview/questions")
-def get_interview_questions(resume_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+def get_interview_questions(
+    resume_id: int, 
+    # 쿼리 파라미터를 통해 질문 개수와 유형을 받습니다.
+    count: int = Query(5, description="생성할 질문 개수"),
+    question_types: List[str] = Query(["기술", "인성", "프로젝트", "CS"], description="질문 유형 선택"),
+    db: Session = Depends(get_db), 
+    current_user=Depends(get_current_user)
+):
+    """ 강화된 질문 생성 로직 호출"""
     resume = crud.get_resume(db, resume_id)
     analysis = crud.get_resume_analysis(db, resume_id)
-    if not analysis or resume.user_id != current_user.user_id:
-        raise HTTPException(status_code=403, detail="권한 없음")
+    
+    if not analysis or not resume or resume.user_id != current_user.user_id:
+        raise HTTPException(status_code=403, detail="권한 없음 또는 분석 결과 없음")
     
     job_title = resume.target_job
-    questions = generate_questions(analysis.result_json, job_title)
+    
+    #  4개의 인자를 모두 전달합니다.
+    questions = generate_questions(
+        analysis_result=analysis.result_json, 
+        job_title=job_title, 
+        question_types=question_types, 
+        count=count
+    )
     return {"resume_id": resume_id, "job_title": job_title, "questions": questions}
 
 @router.post("/{resume_id}/interview/evaluate")
 def post_interview_evaluate(resume_id: int, data: ChatAnswerRequest, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
+    """실시간 꼬리 질문 인터뷰 수행"""
     resume = crud.get_resume(db, resume_id)
     if not resume or resume.user_id != current_user.user_id:
         raise HTTPException(status_code=403, detail="권한 없음")
