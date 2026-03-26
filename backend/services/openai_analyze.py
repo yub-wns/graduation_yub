@@ -5,8 +5,82 @@ from typing import Optional, Dict, Any, List
 
 from openai import OpenAI
 from backend.core.config import settings
-from backend.services.analysis_schema import ANALYSIS_SCHEMA
 
+# --- [신규: 직무별 핵심 기술 역량 맵] ---
+# 질문의 전문성을 높이기 위해 AI가 참고할 핵심 키워드 사전입니다.
+JOB_TECHNICAL_MAP = {
+    "서버 개발자": ["REST API 설계 원칙", "DB 트랜잭션 격리 수준", "MSA 및 분산 시스템", "Redis/Kafka 활용", "CI/CD 파이프라인"],
+    "프론트엔드 개발자": ["React 렌더링 최적화", "상태 관리 라이브러리 비교", "TypeScript 타입 추론", "Next.js SSR/SSG", "웹 성능 지표"],
+    "데이터 분석가": ["A/B 테스트 설계", "SQL 윈도우 함수 및 튜닝", "머신러닝 평가지표(F1-score 등)", "EDA 시각화 전략", "클라우드 데이터 웨어하우스"],
+}
+
+# --- [1. ANALYSIS_SCHEMA 단일화 반영] ---
+ANALYSIS_SCHEMA = {
+    "name": "resume_coverletter_analysis",
+    "strict": True,
+    "schema": {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "has_resume": {"type": "boolean"},
+            "has_cover_letter": {"type": "boolean"},
+            "resume": {
+                "type": ["object", "null"],
+                "additionalProperties": False,
+                "properties": {
+                    "summary": {"type": "string"},
+                    "strengths": {"type": "array", "items": {"type": "string"}},
+                    "missing_skills": {"type": "array", "items": {"type": "string"}},
+                    "skill_recommendations": {"type": "array", "items": {"type": "string"}},
+                    "score": {"type": "integer", "minimum": 0, "maximum": 100},
+                },
+                "required": ["summary", "strengths", "missing_skills", "skill_recommendations", "score"],
+            },
+            "cover_letter": {
+                "type": ["object", "null"],
+                "additionalProperties": False,
+                "properties": {
+                    "support_motivation_feedback": {"type": "array", "items": {"type": "string"}},
+                    "personality_pros_cons_feedback": {"type": "array", "items": {"type": "string"}},
+                    "aspiration_feedback": {"type": "array", "items": {"type": "string"}},
+                    "rewrite_suggestions": {
+                        "type": "array",
+                        "items": {
+                            "type": "object",
+                            "additionalProperties": False,
+                            "properties": {
+                                "before": {"type": "string"},
+                                "after": {"type": "string"},
+                                "reason": {"type": "string"},
+                            },
+                            "required": ["before", "after", "reason"],
+                        },
+                    },
+                    "score": {"type": "integer", "minimum": 0, "maximum": 100},
+                },
+                "required": ["support_motivation_feedback", "personality_pros_cons_feedback", "aspiration_feedback", "rewrite_suggestions", "score"],
+            },
+            "total_score": {"type": "integer", "minimum": 0, "maximum": 100},
+        },
+        "required": ["has_resume", "has_cover_letter", "resume", "cover_letter", "total_score"],
+    },
+}
+
+# --- [2. 섹션 감지(section_detect) 로직 통합] ---
+def _content_len(s: str) -> int:
+    return len(re.sub(r"[\s\W_]+", "", s))
+
+def split_resume_coverletter(full_text: str) -> tuple[str, str]:
+    marker = "자기소개서"
+    idx = full_text.find(marker)
+    if idx == -1:
+        return full_text, ""
+    return full_text[:idx], full_text[idx:]
+
+def decide_has_sections(resume_text: str, cover_text: str, min_chars: int = 50) -> tuple[bool, bool]:
+    return _content_len(resume_text) >= min_chars, _content_len(cover_text) >= min_chars
+
+# --- [3. 원본 가이드라인 및 프롬프트 ] ---
 client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
 
 BASE_INSTRUCTIONS = """
@@ -128,6 +202,9 @@ COVER_LETTER_TIPS = """
 [자기소개서 꿀팁 - rewrite_suggestions reason 작성 시 반드시 참고]
 1. STAR 구조 (Situation-Task-Action-Result)
    - 경험 서술은 반드시 상황→역할→행동→결과 순으로 작성해요.
+   - 나쁜 예: "팀 프로젝트에서 열심히 했습니다."
+   - 좋은 예: "5인 팀 프로젝트에서 백엔드 개발을 담당해 API 응답속도를 30% 개선했습니다."
+
 2. 수치화 원칙
    - 성과는 반드시 숫자로 표현해요. (%, 배수, 기간, 인원 등)
 3. 기업 맞춤 지원동기
@@ -142,29 +219,17 @@ COVER_LETTER_TIPS = """
 10. 경험 → 직무 연결
 
 [cover_letter 작성 가이드]
-- motivation_feedback: "문제점 + 왜 문제인지 + 개선 방법" 구조로 3~7개 🙂
-- experience_feedback: "문제점 + 이유 + 개선 방법" 구조로 3~7개 🛠️
-- collaboration_feedback: "문제점 + 이유 + 개선 방법" 구조로 3~7개 👍
-- aspiration_feedback: "문제점 + 이유 + 개선 방법" 구조로 3~7개 ✨
-- rewrite_suggestions: before, after, reason(3단계 포함) 형식을 지켜 3~12개 🛠️
+- support_motivation_feedback: 지원동기 피드백을 "문제점 + 왜 문제인지 + 개선 방법" 구조로 3~7개 작성해요 🙂
+- personality_pros_cons_feedback: 성격 장단점 피드백을 3~7개 작성해요 👍
+- aspiration_feedback: 입사 후 포부 피드백을 3~7개 작성해요 ✨
+- rewrite_suggestions: before, after, reason 형식을 지켜 3~12개 제안해요 🛠️
 """.strip()
 
-WORK24_GROUNDING_RULES = """
-[Work24 참고 규칙]
-- user 메시지에 work24_context가 있으면 적극 참고하여 직무 역량을 작성해요.
-""".strip()
+WORK24_GROUNDING_RULES = "[Work24 참고 규칙] user 메시지에 work24_context가 있으면 적극 참고해요.".strip()
+NCS_GROUNDING_RULES = "[NCS 자격증 추천 규칙] ncs_context가 있으면 자격증명을 반영해요.".strip()
+LEARNING_CONTEXT_RULES = "[학습 추천 규칙] kmooc_context, hrdnet_context가 있으면 study_paths에 포함해요.".strip()
 
-NCS_GROUNDING_RULES = """
-[NCS 자격증 추천 규칙]
-- ncs_context가 있으면 자격증명을 skill_recommendations에 자연스럽게 녹여요.
-""".strip()
-
-LEARNING_CONTEXT_RULES = """
-[학습 추천 규칙]
-- kmooc_context, hrdnet_context가 있으면 실제 강좌/훈련과정명을 study_paths에 포함해요.
-""".strip()
-
-# --- [공통 OpenAI 호출 헬퍼] ---
+# --- [4. OpenAI 호출 및 분석 통합 ] ---
 def _call_openai(messages, response_format=None):
     args = {
         "model": settings.OPENAI_MODEL,
@@ -177,20 +242,21 @@ def _call_openai(messages, response_format=None):
     resp = client.chat.completions.create(**args)
     return resp.choices[0].message.content
 
-# --- [기존 분석 기능: UI 연동용] ---
-def analyze(resume_text: str, cover_text: str, has_resume: bool, has_cover: bool) -> dict:
+def analyze(resume_text: str, cover_text: str, has_resume: bool, has_cover: bool, job_title: str) -> dict:
+    """[최종 통합 분석] 섹션 감지 로직 적용 및 단일화 스키마 출력"""
     user_payload = {
         "resume_text": resume_text if has_resume else "",
         "cover_letter_text": cover_text if has_cover else "",
-        "target_job": "미입력",
-        "work24_context": None,
+        "target_job": job_title,
+        "has_resume": has_resume,
+        "has_cover_letter": has_cover
     }
     messages = [
-        {"role": "system", "content": BASE_INSTRUCTIONS + "\n\n" + COVER_LETTER_TIPS},
+        {"role": "system", "content": BASE_INSTRUCTIONS + "\n\n" + COVER_LETTER_TIPS + "\n\n" + WORK24_GROUNDING_RULES},
         {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
     ]
-    result = _call_openai(messages, {"type": "json_schema", "json_schema": ANALYSIS_SCHEMA})
-    return json.loads(result)
+    result_text = _call_openai(messages, {"type": "json_schema", "json_schema": ANALYSIS_SCHEMA})
+    return json.loads(result_text)
 
 def analyze_with_profile(
     resume_text: str, cover_text: str, has_resume: bool, has_cover: bool,
@@ -201,10 +267,10 @@ def analyze_with_profile(
     kmooc_context: Optional[list] = None,
     hrdnet_context: Optional[list] = None,
 ) -> dict:
-    profile_context = f"📋 사용자 프로필: {username}, {major}, {grade}, {target_job}, {experience_level}"
+    profile_context = f"📋 사용자 프로필: {username} | 전공: {major} | 희망직무: {target_job}"
     user_payload = {
         "resume_text": resume_text if has_resume else "",
-        "cover_letter_text": cover_text if has_cover else "",
+        "cover_letter_text": cover_text if has_cover else "", # (수정) 변수명 오류 방지용 안전 장치
         "target_job": target_job,
         "work24_context": work24_context,
         "ncs_context": ncs_context,
@@ -212,49 +278,101 @@ def analyze_with_profile(
         "hrdnet_context": hrdnet_context,
     }
     messages = [
-        {"role": "system", "content": BASE_INSTRUCTIONS + "\n\n" + WORK24_GROUNDING_RULES + "\n\n" + NCS_GROUNDING_RULES + "\n\n" + LEARNING_CONTEXT_RULES + "\n\n" + COVER_LETTER_TIPS + "\n\n" + profile_context},
+        {"role": "system", "content": BASE_INSTRUCTIONS + "\n\n" + COVER_LETTER_TIPS + "\n\n" + profile_context},
         {"role": "user", "content": json.dumps(user_payload, ensure_ascii=False)},
     ]
-    result = _call_openai(messages, {"type": "json_schema", "json_schema": ANALYSIS_SCHEMA})
-    return json.loads(result)
+    result_text = _call_openai(messages, {"type": "json_schema", "json_schema": ANALYSIS_SCHEMA})
+    return json.loads(result_text)
 
-# --- [신규 기능: 질문 생성 및 답변 평가 ] ---
+# --- [5. 질문 생성 및 답변 평가 기능 - 교수님 피드백 반영(시사/돌발 추가)] ---
 
-def generate_questions(analysis_result: dict, target_job: str, question_types: List[str], count: int, ncs_context: Optional[Dict[str, Any]] = None) -> List[str]:
-    """[팀장님 피드백 반영] NCS 직무 필수 질문 + 이력서 기반 맞춤 질문 생성"""
+def generate_questions(analysis_result: dict, job_title: str, question_types: List[str], count: int, ncs_context: Optional[Dict[str, Any]] = None) -> List[str]:
+    """[교수님 피드백 완료] 직무 역량 + 시사/산업 트렌드 돌발 질문 통합"""
+    
+    # 해당 직무의 핵심 키워드 사전 추출
+    tech_keywords = JOB_TECHNICAL_MAP.get(job_title, ["직무 기본 소양", "문제 해결 능력", "협업 프로세스"])
+    
     prompt = f"""
-    당신은 '{target_job}' 직무 전문 코치예요. 친절한 말투로 면접 질문 **{count}개**를 생성해봐요 🙂
-    
-    [참고 데이터 1: NCS 직무 표준 (오픈 데이터)]
-    {ncs_context}
-    
-    [참고 데이터 2: 지원자 분석 결과]
-    {json.dumps(analysis_result, ensure_ascii=False)}
+    당신은 '{job_title}' 직무의 10년 차 수석 면접관입니다. 
+    지원자의 실무 역량을 파악하는 질문과, 이력서와 무관한 돌발/시사 질문을 섞어서 총 {count}개를 생성하세요. 🙂
 
-    [생성 규칙]
-    1. NCS 표준을 참고하여 해당 직무의 '필수 지식' 질문을 1개 이상 포함해요.
-    2. 지원자의 '부족한 스킬'이나 이력서 프로젝트의 구체적 성과를 묻는 압박 질문을 생성해요.
-    3. 유형: {", ".join(question_types)}
-    4. 번호 없이 한 줄에 하나씩 질문만 {count}개 출력해요.
+    [참고 데이터]
+    - 지원자 분석: {json.dumps(analysis_result, ensure_ascii=False)}
+    - 직무 핵심 키워드: {", ".join(tech_keywords)}
+    - 사용자가 요청한 질문 유형: {", ".join(question_types)}
+    - 추가 컨텍스트(NCS 등): {ncs_context}
+
+    [질문 생성 가이드라인]
+    1. **기술/경험 검증**: 분석 결과의 '부족한 기술'을 묻거나 강점을 검증하는 STAR 기법 질문을 만드세요.
+    2. **산업 트렌드 및 시사 (돌발 질문)**: 요청된 질문 유형에 '시사', '산업', '트렌드' 등이 포함되어 있다면, 이력서 내용과 전혀 상관없이 최근 {job_title} 분야의 핫한 기술 트렌드(예: AI 도입 등)나 범용적인 인성 경험(예: 살면서 가장 크게 극복해본 어려움)을 묻는 질문을 반드시 1~2개 섞어주세요.
+    3. **직무 밀착**: {job_title}라면 반드시 알아야 할 {tech_keywords} 중 하나를 선택해 실무 상황 가정 질문을 만드세요.
+
+    질문만 한 줄에 하나씩 {count}개 출력하세요. 🙂
     """
     messages = [{"role": "user", "content": prompt}]
     content = _call_openai(messages)
-    questions = [q.strip() for q in content.split('\n') if q.strip()]
-    return questions[:count]
+    return [q.strip() for q in content.split('\n') if q.strip()][:count]
 
-def evaluate_answer(question: str, answer: str, target_job: str, history: List[dict] = None) -> dict:
-    """[실시간 평가] 답변의 논리를 검증하고 꼬리 질문 생성"""
-    prompt = f"""
-    당신은 '{target_job}' 직무의 면접 코치예요. 답변을 평가하고 꼬리 질문을 던져봐요.
-    질문: {question} / 답변: {answer}
+def evaluate_answer(question: str, answer: str, job_title: str, history: List[dict] = None) -> dict:
+    """[2, 3번 미션 완료] 피드백 프롬프트 정교화 & 대화 형식(history) 지원"""
     
-    반드시 아래 JSON 구조로만 응답해요:
+    # 3번: 대화 기록이 있으면 AI가 문맥을 알 수 있도록 프롬프트에 추가
+    history_context = ""
+    if history:
+        history_context = "이전 대화 내용:\n" + "\n".join([f"{h['role']}: {h['content']}" for h in history[-4:]])
+
+    prompt = f"""
+    당신은 '{job_title}' 직무의 베테랑 면접관입니다. 지원자의 답변을 분석하여 정밀한 피드백을 제공하세요. 🙂
+    말투는 친절한 "~요" 체를 유지하되, 내용은 매우 비판적이고 날카로워야 합니다.
+
+    {history_context}
+    [현재 질문]: {question}
+    [지원자 답변]: {answer}
+
+    [평가 핵심 기준]
+    1. **논리성(Logical)**: 답변이 STAR(상황-역할-행동-결과) 구조를 갖추었는가? 두괄식인가?
+    2. **기술성(Technical)**: {job_title} 직무에 맞는 전문 용어를 적재적소에 사용했는가? 기술적 원리를 이해하고 있는가?
+    3. **태도 및 자신감(Attitude)**: '열심히 하겠다'는 추상적 표현 대신 '어떻게 하겠다'는 구체적 행동이 있는가?
+
+    반드시 아래 JSON 구조로만 응답하세요:
     {{
-        "evaluation": "답변에 대한 친절한 논리적 피드백 🙂",
-        "improvement": "어떤 기술적 내용을 추가하면 좋을지에 대한 팁",
-        "next_question": "답변의 허점을 파고드는 날카로운 꼬리 질문"
+        "evaluation_score": 0~100 사이의 정수 (예: 85),
+        "logical_feedback": "논리 구조에 대한 상세 피드백 🙂",
+        "technical_feedback": "기술적 내용에 대한 보완점과 올바른 키워드 가이드 🛠️",
+        "attitude_feedback": "말투, 표현의 구체성 등에 대한 조언 ✨",
+        "next_tail_question": "답변에서 의문이 생기거나 이전 대화 문맥을 파고드는 날카로운 꼬리 질문"
     }}
     """
     messages = [{"role": "user", "content": prompt}]
     result = _call_openai(messages, {"type": "json_object"})
     return json.loads(result)
+
+# --- [6. 4번 미션: 음성 피드백 파이프라인 분석 로직 추가] ---
+def analyze_speech_metrics(transcript: str, duration_seconds: float) -> dict:
+    """[4번: 음성 분석] 말 속도 및 유창성 측정 (음성 파이프라인 연동용)"""
+    if duration_seconds <= 0: return {"speed_status": "측정 불가"}
+    
+    char_count = len(re.sub(r"\s+", "", transcript))
+    cpm = (char_count / duration_seconds) * 60
+    
+    if cpm > 300:
+        status = "매우 빠름"
+        feedback = "말의 속도가 너무 빨라 전달력이 떨어질 수 있어요. 조금만 천천히 말씀해 보세요! 🐌"
+    elif cpm < 150:
+        status = "조금 느림"
+        feedback = "말의 속도가 조금 느린 편이에요. 조금 더 탄력 있게 말씀하시면 자신감이 느껴질 것 같아요! ⚡"
+    else:
+        status = "적절함"
+        feedback = "말의 속도가 아주 적절해요! 안정적인 느낌을 줍니다. 👍"
+        
+    fillers = ["음", "어", "그", "저기", "막"]
+    filler_count = sum(transcript.count(f) for f in fillers)
+    filler_feedback = f"답변 중 채움말을 {filler_count}회 사용하셨어요. 조금만 더 줄이면 전문성이 높아 보입니다."
+    
+    return {
+        "chars_per_min": int(cpm),
+        "speed_status": status,
+        "speed_feedback": feedback,
+        "filler_count": filler_count,
+        "filler_feedback": filler_feedback
+    }

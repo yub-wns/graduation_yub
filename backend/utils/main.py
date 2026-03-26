@@ -17,10 +17,10 @@ env_path = BASE_DIR / ".env"
 if env_path.exists():
     load_dotenv(str(env_path))
 
-# 모듈 로드
+# 모듈 로드 (⭐ interview 모듈 추가)
 from backend.db.session import engine
 from backend.db.base import Base
-from backend.routers import resume, auth
+from backend.routers import resume, auth, interview
 
 # ⭐ [DB 강제 리셋 로직] 제약 조건 때문에 삭제가 안 되는 문제를 CASCADE로 해결합니다.
 def init_db():
@@ -54,8 +54,9 @@ class LimitUploadSize(BaseHTTPMiddleware):
 
 app.add_middleware(LimitUploadSize)
 
-# 라우터 등록
+# 라우터 등록 (⭐ interview 라우터 연결 추가)
 app.include_router(resume.router, prefix="/resume", tags=["Resume"])
+app.include_router(interview.router, prefix="/resume", tags=["Interview"])
 app.include_router(auth.router, prefix="/auth", tags=["Auth"])
 
 @app.get("/")
