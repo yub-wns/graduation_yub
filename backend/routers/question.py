@@ -6,7 +6,8 @@ from typing import List, Optional
 from backend.db.session import get_db
 from backend.db import crud
 from backend.core.deps import get_current_user
-from backend.services.openai_analyze import generate_questions, evaluate_answer
+# 🔴 [수정] openai_analyze -> question_service 로 변경 ✅
+from backend.services.question_service import generate_questions, evaluate_answer
 
 # 기존 구조와 똑같이 매핑되도록 prefix 설정
 router = APIRouter(prefix="/resumes/{resume_id}/interview", tags=["interview"])
@@ -33,8 +34,11 @@ def get_interview_questions(
     
     job_title = resume.target_job
     
+    # DB 구조에 따라 analysis.result 또는 analysis.result_json 중 맞는 것을 사용하세요.
+    result_data = getattr(analysis, 'result_json', getattr(analysis, 'result', {}))
+
     questions = generate_questions(
-        analysis_result=analysis.result_json, 
+        analysis_result=result_data, 
         job_title=job_title, 
         question_types=question_types, 
         count=count
@@ -65,7 +69,6 @@ def post_interview_evaluate(
     # AI 평가 함수 호출
     result = evaluate_answer(data.question, data.answer, job_title, formatted_history)
     
-    # openai_analyze.py에서 뱉어내는 최신 키값(이름표)에 맞춰서 반환
     return {
         "resume_id": resume_id, 
         "job_title": job_title,
