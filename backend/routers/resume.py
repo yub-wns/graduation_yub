@@ -1,21 +1,28 @@
 from fastapi import APIRouter, Depends, File, UploadFile, HTTPException, Form
 from sqlalchemy.orm import Session
 import uuid, json, re
-from pydantic import BaseModel # 추가
+from pydantic import BaseModel
 
 from backend.db.session import get_db
-from backend.db import crud, models # models 추가
+from backend.db import crud, models
 from backend.aws.s3 import upload_fileobj, get_object_bytes, put_json
 from backend.services.pdf_extract import extract_text_from_pdf_bytes
 from backend.core.deps import get_current_user
-from backend.services.openai_analyze import analyze 
+# openai_analyze에서 evaluate_interview 함수를 가져옵니다.
+from backend.services.openai_analyze import analyze, evaluate_interview 
 
-# 이력서 전용 라우터
 router = APIRouter(prefix="/resumes", tags=["resumes"])
 
 # --- [신규 추가: 요청 바디 모델] ---
 class QuestionUpdate(BaseModel):
     is_saved: bool
+
+# 면접 평가 요청 모델
+class InterviewEvalRequest(BaseModel):
+    question_id: int
+    question: str
+    answer: str
+    question_type: str # 사용자가 선택한 유형
 
 # --- [기존 헬퍼 함수] ---
 def _content_len(s: str) -> int:
@@ -72,9 +79,47 @@ def analyze_resume(resume_id: int, db: Session = Depends(get_db), current_user=D
     return {"resume_id": resume_id, "job_title": job_title, "result": result}
 
 
-# --- [신규 추가: 팀장님 요청 API 4종] ---
+# --- [신규 추가: 면접 답변 평가 API - 별점 및 세분화 피드백 반영] ---
+@router.post("/evaluate")
+def evaluate_interview_api(
+    eval_data: InterviewEvalRequest,
+    db: Session = Depends(get_db),
+    current_user=Depends(get_current_user)
+):
+    # 1. DB에서 해당 질문과 연관된 직무 정보 가져오기 (하드코딩 방지)
+    question = db.query(models.Question).filter(models.Question.question_id == eval_data.question_id).first()
+    if not question:
+        raise HTTPException(status_code=404, detail="질문을 찾을 수 없습니다.")
+    
+    # 질문 -> 세션 -> 직무 정보 추출
+    job_title = question.session.target_job
 
-# 3. GET /sessions : 로그인한 사용자의 모든 면접 세션 조회
+    # 2. OpenAI 분석 호출 (세분화된 프롬프트 사용)
+    result = evaluate_interview(
+        question=eval_data.question,
+        answer=eval_data.answer,
+        question_type=eval_data.question_type,
+        job_title=job_title
+    )
+
+    # 3. DB에 평가 결과 저장 (별점 및 피드백)
+    db_eval = models.InterviewEvaluation(
+        question_id=eval_data.question_id,
+        star_rating=result["star_rating"],
+        logical_feedback=result["logical_feedback"],
+        technical_feedback=result["technical_feedback"],
+        attitude_feedback=result["attitude_feedback"],
+        next_tail_question=result["next_tail_question"]
+    )
+    db.add(db_eval)
+    db.commit()
+    db.refresh(db_eval)
+
+    return result
+
+
+# --- [기존 API 4종 유지] ---
+
 @router.get("/sessions")
 def get_sessions(db: Session = Depends(get_db), current_user=Depends(get_current_user)):
     sessions = db.query(models.QuestionSession).filter(
@@ -82,35 +127,26 @@ def get_sessions(db: Session = Depends(get_db), current_user=Depends(get_current
     ).all()
     return sessions
 
-# 4. GET /sessions/{session_id}/questions : 특정 세션의 모든 질문 조회
 @router.get("/sessions/{session_id}/questions")
 def get_session_questions(session_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
-    # 세션 소유권 확인
     session = db.query(models.QuestionSession).filter(
         models.QuestionSession.session_id == session_id,
         models.QuestionSession.user_id == current_user.user_id
     ).first()
-    
     if not session:
         raise HTTPException(status_code=404, detail="해당 세션을 찾을 수 없습니다.")
-    
     return session.questions
 
-# 5. GET /questions/{question_id} : 특정 질문 상세 조회
 @router.get("/questions/{question_id}")
 def get_question_detail(question_id: int, db: Session = Depends(get_db), current_user=Depends(get_current_user)):
-    # 사용자의 세션에 속한 질문인지 확인하며 조회
     question = db.query(models.Question).join(models.QuestionSession).filter(
         models.Question.question_id == question_id,
         models.QuestionSession.user_id == current_user.user_id
     ).first()
-    
     if not question:
         raise HTTPException(status_code=404, detail="질문을 찾을 수 없습니다.")
-    
     return question
 
-# 6. PATCH /questions/{question_id} : 질문 보관 여부(is_saved) 수정
 @router.patch("/questions/{question_id}")
 def update_question_save_status(
     question_id: int, 
@@ -122,12 +158,9 @@ def update_question_save_status(
         models.Question.question_id == question_id,
         models.QuestionSession.user_id == current_user.user_id
     ).first()
-    
     if not question:
         raise HTTPException(status_code=404, detail="질문을 찾을 수 없습니다.")
-    
     question.is_saved = update_data.is_saved
     db.commit()
     db.refresh(question)
-    
     return question
